@@ -1,12 +1,24 @@
-PY ?= .venv/bin/python
+ifeq ($(OS),Windows_NT)
+PY := .venv\Scripts\python.exe
+PIP := .venv\Scripts\pip.exe
+PYTHON ?= python
+else
+PY := .venv/bin/python
+PIP := .venv/bin/pip
+PYTHON ?= python3
+endif
 
 .PHONY: setup test test-solutions lesson check-env chat progress viewer check-links
 
 setup:            ## 创建虚拟环境并安装依赖
-	python3 -m venv .venv
-	.venv/bin/pip install -q -e ".[dev]"
+	$(PYTHON) -m venv .venv
+	$(PIP) install -q -e ".[dev]"
+ifeq ($(OS),Windows_NT)
+	@if not exist .env copy .env.example .env
+else
 	@test -f .env || cp .env.example .env
-	@echo "✅ 安装完成。编辑 .env 填入模型地址和 key，然后 make check-env"
+endif
+	@echo "Setup complete. Fill in model endpoint and key in .env, then run: make check-env"
 
 check-env:        ## 检查模型连通性
 	$(PY) -m agentkit.check
@@ -15,7 +27,11 @@ test:             ## 跑框架测试 + 你的练习（练习没写完会失败�
 	$(PY) -m pytest
 
 test-solutions:   ## 用参考答案跑所有练习测试（CI 用）
+ifeq ($(OS),Windows_NT)
+	@set AGENTKIT_SOLUTION=1&& $(PY) -m pytest
+else
 	AGENTKIT_SOLUTION=1 $(PY) -m pytest
+endif
 
 lesson:           ## 跑某一课的练习测试：make lesson N=02
 	$(PY) -m pytest lessons/$(N)_*
