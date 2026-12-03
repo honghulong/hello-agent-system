@@ -112,7 +112,7 @@ SYSTEM_PROMPT = (
     "你是 ACME 公司的 IT 服务台助手 ITBuddy。先用工具查证，再简洁地回答；不知道就说不知道，不要编造。\n"
     + UNTRUSTED_DATA_RULE
 )
-ME = {"tenant_id": "acme", "user_id": "E100", "user_name": "张三", "roles": ["employee"]}  # 来自 SSO 登录态
+ME = {"tenant_id": "acme", "user_id": "E100", "user_name": "张三", "roles": ["it_admin"]}  # 来自 SSO 登录态
 
 # ═══════════════════════════════ 装配：企业级 Agent ═══════════════════════════════
 
@@ -322,14 +322,14 @@ async def main() -> None:
     RUNS.mkdir(parents=True, exist_ok=True)
     for f in (RUNS / "audit.jsonl", RUNS / "traces.jsonl"):  # 每次演示从干净的日志开始
         f.unlink(missing_ok=True)
-    intro()
+    intro() #"ITBuddy 预告片：一个企业级 Agent 由哪些部件组成
     try:
-        await scenario_normal()
-        await scenario_approval()
+        await scenario_normal()  # 普通运行：用户输入 -> 模型 -> 工具调用 -> 模型 -> ...  模型没有被间接注入带偏
+        await scenario_approval()   # 审批运行：用户输入 -> 模型 -> 工具调用 -> 模型 -> ... 高级别函数需要审批
     except Exception as e:  # noqa: BLE001
         print(f"\n❌ 调用模型失败：{type(e).__name__}: {e}\n   可以先用 --offline 运行，或 make check-env 检查配置。")
-    await scenario_injection()
-    outro()
+    await scenario_injection()  # 直接提示词注入：在进入模型之前就被拦截
+    outro() # 审计日志（本次运行）—— 给安全 / 合规 / 法务看的记录
 
 
 if __name__ == "__main__":
