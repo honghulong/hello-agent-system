@@ -129,7 +129,8 @@ def online_backend() -> Backend:
     model = env("LLM_MODEL", "gpt-5.5")
     # max_retries=0：Demo 里想看到真实的错误，而不是被 SDK 悄悄重试掉（重试策略见第 08 课）
     client = AsyncOpenAI(base_url=env("LLM_BASE_URL"), api_key=api_key, timeout=90, max_retries=0)
-    return Backend(client, model, OpenAICompatLLM(model=model))
+    return Backend(client, model, OpenAICompatLLM(model=model)
+    )
 
 
 # ════════════════════════════════════════════════════════════════════ 第 1 节：Token 与成本
@@ -172,7 +173,7 @@ SALES_TOOLS = [
 ]
 
 
-async def section_1_tokens(b: Backend) -> None:
+async def section_1_tokens(backend: Backend) -> None:
     banner("第 1 节  Token 与成本：估算值 vs 真实 usage，以及\"看不见的\"输入")
     cases = [
         ("基线：只有 system + \".\"", [{"role": "system", "content": SYSTEM_OK}, {"role": "user", "content": "."}], None),
@@ -186,29 +187,29 @@ async def section_1_tokens(b: Backend) -> None:
         kwargs = {"messages": messages}
         if tools:
             kwargs["tools"] = tools
-        return (await b.create(**kwargs)).usage
+        return (await backend.create(**kwargs)).usage
 
     # 4 个请求互不依赖，同时发出，省时间（真实模式约 1 次请求的耗时，而不是 4 次）
     usages = await gather_limited([lambda c=c: call(c) for c in cases], concurrency(4))
 
-    base_real = usages[0].prompt_tokens
+    base_real = usages[0].prompt_tokens # 第 1 次（基线）请求的输入 token 数，是一个固定的参照值。
     say(pad("请求", 28) + pad("字符数", 8, True) + pad("估算 token", 12, True) + pad("真实 prompt_tokens", 20, True) + pad("减去基线", 10, True))
     for (name, messages, tools), usage in zip(cases, usages):
-        est = estimate_tokens(messages)
-        chars = len(messages[-1]["content"])
-        delta = "—" if usage is usages[0] else f"+{usage.prompt_tokens - base_real}"
+        est = estimate_tokens(messages)  # 估算token数量
+        chars = len(messages[-1]["content"])  # 字符数
+        delta = "—" if usage is usages[0] else f"+{usage.prompt_tokens - base_real}" #真实token数量 - 基线token数量 = 增加的token数量
         tools_note = "  （估算没算工具定义）" if tools else ""
         say(pad(name, 28) + pad(str(chars), 8, True) + pad(str(est), 12, True) + pad(str(usage.prompt_tokens), 20, True) + pad(delta, 10, True) + tools_note)
 
-    zh, en, with_tools = (u.prompt_tokens - base_real for u in usages[1:])
+    zh_tokens, en_tokens, with_tools = (u.prompt_tokens - base_real for u in usages[1:])
     hidden = base_real - estimate_tokens(cases[0][1])
     say()
     note(f"基线请求我们只发了约 {estimate_tokens(cases[0][1])} token 的内容，服务端却计了 {base_real} 个输入 token。")
     say(f"   多出来的约 {hidden} 个来自消息之外：聊天模板的格式 token，以及服务端 / 网关加入的隐藏指令。")
     say("   你看不到它们，但要为它们付钱，它们也占上下文窗口。所以算钱一律以 API 返回的 usage 为准。")
-    note(f"同一个意思：中文 {len(TEXT_ZH)} 个字 ≈ {zh} token，英文 {len(TEXT_EN)} 个字符 ≈ {en} token。")
+    note(f"同一个意思：中文 {len(TEXT_ZH)} 个字 ≈ {zh_tokens} token，英文 {len(TEXT_EN)} 个字符 ≈ {en_tokens} token。")
     say("   中英文谁更省 token 取决于具体模型的 tokenizer，别凭印象，拿你自己的模型测一次。")
-    note(f"只是多带了 2 个工具定义，输入就多了 {with_tools - zh} token —— 工具定义每次请求都要发、都要付钱。")
+    note(f"只是多带了 2 个工具定义，输入就多了 {with_tools - zh_tokens} token —— 工具定义每次请求都要发、都要付钱。")
 
     usage_zh = usages[1]
     cached = (getattr(usage_zh.prompt_tokens_details, "cached_tokens", 0) or 0) if usage_zh.prompt_tokens_details else 0
@@ -745,15 +746,15 @@ def offline_backend() -> Backend:
 
 
 async def main() -> None:
-    b = offline_backend() if OFFLINE else online_backend()
-    mode = "离线模式：剧本 + 模拟数据（数字取自一次真实运行记录）" if OFFLINE else f"真实模型：{b.model}"
-    print(f"第 01 课 Demo · LLM 与 Agent 开发必备知识 · {mode}")
+    mybackend = offline_backend() if OFFLINE else online_backend()
+    modeStr = "离线模式：剧本 + 模拟数据（数字取自一次真实运行记录）" if OFFLINE else f"真实模型：{mybackend.model}"
+    print(f"第 01 课 Demo · LLM 与 Agent 开发必备知识 · {modeStr}")
     try:
         for section in (section_1_tokens, section_2_sampling, section_3_function_calling, section_4_streaming,
                         section_5_structured_output, section_6_decoding):
-            await run_section(lambda: section(b))
+            await run_section(lambda: section(mybackend))
     finally:
-        await b.aclose()  # 关掉 HTTP 连接池（脚本退出前释放连接，避免 "Unclosed client" 警告）
+        await mybackend.aclose()  # 关掉 HTTP 连接池（脚本退出前释放连接，避免 "Unclosed client" 警告）
     banner("小结")
     say("1. Token：按 token 计费和限流；估算只用于预算，算钱看 usage；工具定义和隐藏指令都算输入。")
     say("2. 采样：同一输入可能不同输出，temperature=0 也不例外 → 测试用剧本，评估看通过率。")
