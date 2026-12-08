@@ -232,7 +232,7 @@ def softmax(logits: dict[str, float], temperature: float) -> dict[str, float]:
     return {k: v / total for k, v in exps.items()}
 
 
-async def section_2_sampling(b: Backend) -> None:
+async def section_2_sampling(mybackend: Backend) -> None:
     banner("第 2 节  采样与非确定性：temperature 到底改变了什么")
     say("原理（纯本地计算）：模型每一步先给所有候选 token 打分（logits），再按概率抽一个。")
     say("假设\"起名字\"的第一步只有 5 个候选，看 temperature 如何改变抽中的概率：")
@@ -255,29 +255,29 @@ async def section_2_sampling(b: Backend) -> None:
     say(f"   T→0 相当于每次都选最高分的\"{ranked[0][0]}\"；T=1.0 抽 6 次（随机种子 7）：{samples}")
 
     say()
-    say(f"实测：同一个问题 × temperature 0 / 1 各 3 次。问题：{NAME_PROMPT}")
+    say(f"实测：同一个问题 × temperature 0 / 1 各 5 次。问题：{NAME_PROMPT}")
     messages = [{"role": "user", "content": NAME_PROMPT}]
 
     async def ask(temperature: float | None) -> str:
         kwargs = {"messages": messages} if temperature is None else {"messages": messages, "temperature": temperature}
-        r = await b.create(**kwargs)
+        r = await mybackend.create(**kwargs)
         return (r.choices[0].message.content or "").strip()
 
     try:
-        results = await gather_limited([lambda t=t: ask(t) for t in (0, 0, 0, 1, 1, 1)], concurrency(6))
+        results = await gather_limited([lambda t=t: ask(t) for t in (0, 0, 0, 0,0,1,1,1,1,1)], concurrency(10))
     except Exception as e:  # noqa: BLE001
         say(f"⚠️  这个模型 / 网关不接受 temperature 参数：{str(e)[:160]}")
-        say("   推理模型常见这种情况（有的直接报 400，有的静默忽略）。改用默认参数跑 3 次：")
+        say("   推理模型常见这种情况（有的直接报 400，有的静默忽略）。改用默认参数跑 6 次：")
         results = await gather_limited([lambda: ask(None) for _ in range(3)], concurrency(3))
-        say(f"   默认参数 × 3：{results}（{len(set(results))} 种不同结果）")
+        say(f"   默认参数 × 5：{results}（{len(set(results))} 种不同结果）")
         return
-    t0, t1 = results[:3], results[3:]
-    say(f"   temperature=0 × 3：{t0}  → {len(set(t0))} 种不同结果")
-    say(f"   temperature=1 × 3：{t1}  → {len(set(t1))} 种不同结果")
-    if len(set(t0)) > 1:
+    t0_4, t5_9 = results[:5], results[5:]
+    say(f"   temperature=0 × 5：{t0_4}  → {len(set(t0_4))} 种不同结果")
+    say(f"   temperature=1 × 5：{t5_9}  → {len(set(t5_9))} 种不同结果")
+    if len(set(t0_4)) > 1:
         note("temperature=0 也给出了不同结果 —— 这正是本节的重点：0 不等于确定。")
-    elif len(set(t1)) == 1:
-        note("这次 6 个结果都一样。别急着下结论：有的网关 / 推理模型会静默忽略 temperature，而且 3 次样本太少。")
+    elif len(set(t5_9)) == 1:
+        note("这次 10 个结果都一样。别急着下结论：有的网关 / 推理模型会静默忽略 temperature，而且 5 次样本太少。")
     else:
         note("temperature=0 这次一致，但这不是保证：服务端批处理、硬件差异、模型悄悄升级都会让它变。")
     say("   对 Agent 的意义：一次跑通不代表每次都能跑通。测试用剧本（ScriptedLLM），评估要多次采样看通过率（第 11 课）。")
@@ -297,38 +297,40 @@ WEATHER_TOOL = {
         },
     },
 }
-EXECUTED: list[str] = []  # 记录 get_weather 真正被执行的次数 —— 用来证明"模型不执行工具"
+EXECUTED_CNT: list[str] = []  # 记录 get_weather 真正被执行的次数 —— 用来证明"模型不执行工具"
 
 
 def get_weather(city: str) -> str:
-    EXECUTED.append(city)
+    EXECUTED_CNT.append(city)
     data = {"北京": (22, "晴"), "上海": (25, "多云"), "杭州": (24, "小雨")}
     temp, cond = data.get(city, (20, "未知"))
     return json.dumps({"city": city, "temp_c": temp, "condition": cond}, ensure_ascii=False)
 
 
-async def section_3_function_calling(b: Backend) -> None:
+async def section_3_function_calling(myBackend: Backend) -> None:
     banner("第 3 节  Function calling 的真实机制：模型只会\"提议\"，执行的是你的代码")
-    messages: list[dict] = [
+    send_messages: list[dict] = [
         {"role": "system", "content": "你是出行助手。需要天气数据时调用工具，不要编造。回答不超过两句话。"},
         {"role": "user", "content": "北京现在天气怎么样？出门要带伞吗？"},
     ]
     say("① 把消息 + 工具定义（JSON Schema）发给模型，tool_choice=\"auto\"（让模型自己决定调不调）")
-    resp = await b.create(messages=messages, tools=[WEATHER_TOOL], tool_choice="auto")
+    resp = await myBackend.create(messages=send_messages, tools=[WEATHER_TOOL], tool_choice="auto")
+    resp_raw = resp.model_dump(exclude_none=True)
+    show_json(resp_raw)
     msg = resp.choices[0].message
     say(f"② 模型返回（finish_reason={resp.choices[0].finish_reason!r}），原始 JSON：")
-    raw = msg.model_dump(exclude_none=True)
-    show_json(raw)
+    msg_raw = msg.model_dump(exclude_none=True)
+    show_json(msg_raw)
     if not msg.tool_calls:
         say("   模型这次没有调用工具，直接回答了。这也是 tool_choice=\"auto\" 的合法结果。")
         return
     tc = msg.tool_calls[0]
-    say(f"③ 此刻 get_weather 被执行了 {len(EXECUTED)} 次。模型只是写了一段\"我想调用 {tc.function.name}\"的 JSON。")
+    say(f"③ 此刻 get_weather 被执行了 {len(EXECUTED_CNT)} 次。模型只是写了一段\"我想调用 {tc.function.name}\"的 JSON。")
     say(f"   注意 arguments 的类型是 {type(tc.function.arguments).__name__}：一段 JSON 文本，要你自己解析和校验。")
 
     # assistant 消息（带 tool_calls）放回历史。手工转成纯 dict，而不是把 SDK 对象整个塞回去：
     # 历史要能打印、存盘、跨进程恢复，也避免把 SDK 多出来的字段发给不认识它们的网关
-    messages.append({
+    send_messages.append({
         "role": "assistant",
         "content": msg.content,
         "tool_calls": [{"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
@@ -337,17 +339,18 @@ async def section_3_function_calling(b: Backend) -> None:
     for call in msg.tool_calls:
         args = json.loads(call.function.arguments or "{}")
         result = get_weather(**args)
-        say(f"④ 🔧 我们的代码执行 get_weather({args}) → {result}")
-        messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-    final = await b.create(messages=messages, tools=[WEATHER_TOOL])
-    say(f"⑤ 把结果发回去（第二次请求，{len(messages)} 条消息，完整历史重发），模型据此回答：")
-    say(f"   {final.choices[0].message.content}")
+        say(f"④ 🔧 我们的代码执行了 get_weather({args}) → {result}")
+        send_messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+    final_msg = await myBackend.create(messages=send_messages, tools=[WEATHER_TOOL])
+    say(f"⑤ 把结果发回去（第二次请求，{len(send_messages)} 条消息，完整历史重发），模型据此回答：")
+    say(f"   {final_msg.choices[0].message.content}")   
+ 
     note("整个过程模型调用了 2 次、工具执行了 1 次。每一次都是你的代码在做决定：执不执行、怎么执行、结果要不要给它看。")
 
 
 # ════════════════════════════════════════════════════════════════════ 第 4 节：流式输出
 
-TICKET_TOOL = {
+CREATE_TICKET_TOOL = {
     "type": "function",
     "function": {
         "name": "create_ticket",
@@ -380,25 +383,29 @@ def merge_tool_call_deltas(chunks: list[dict]) -> list[dict]:
     return [calls[i] for i in sorted(calls)]
 
 
-async def open_stream(b: Backend, **kwargs):
+async def open_stream(my_backend: Backend, **kwargs):
     """优先带 stream_options.include_usage（让最后一个 chunk 带上 usage）；网关不认这个参数就去掉重试。
     返回一个 async 迭代器：用 `async for chunk in stream` 逐片读取，每读一片都可能要等网络。"""
     try:
-        return await b.create(stream=True, stream_options={"include_usage": True}, **kwargs)
+        return await my_backend.create(stream=True, stream_options={"include_usage": True}, **kwargs)
     except Exception as e:  # noqa: BLE001
         say(f"   （网关不支持 stream_options：{str(e)[:80]}，改为不带它重试）")
-        return await b.create(stream=True, **kwargs)
+        return await my_backend.create(stream=True, **kwargs)
 
 
-async def section_4_streaming(b: Backend) -> None:
+async def section_4_streaming(oneBackend: Backend) -> None:
     banner("第 4 节  流式输出：TTFT，以及\"工具调用参数是一片一片到达的\"")
     say("4a. 文本流：边生成边显示")
     start = time.perf_counter()
     ttft, n_chunks, usage = None, 0, None
     print("    ", end="")
-    async for chunk in await open_stream(b, messages=[{"role": "user", "content": "用三句话介绍杭州，每句不超过 25 个字。"}]):
+    """1. API 层的 chunk：服务端把一次回答分成多条各自完整的消息发送。SDK 解析好一条，才让 async for 产出一个 ChatCompletionChunk 对象。SDK 的流解析代码
+所以，每个 chunk 是一个结构完整的对象，但它承载的回答内容仍可能只是一小段。
+例如第一个对象的 delta.content 是 "杭"，下一个是 "州"；你仍要把这些内容拼起来，才能得到完整回答。
+工具调用的 arguments 也是同理。"""
+    async for chunk in await open_stream(oneBackend, messages=[{"role": "user", "content": "用三句话介绍杭州，每句不超过 25 个字。"}]):
         n_chunks += 1
-        if chunk.usage:
+        if chunk.usage:  #这里的 chunk 不是字符串，而是 OpenAI SDK 返回的 ChatCompletionChunk 对象；真正的文字片段在 chunk.choices[0].delta.content。
             usage = chunk.usage
         if chunk.choices and chunk.choices[0].delta.content:
             if ttft is None:
@@ -415,7 +422,7 @@ async def section_4_streaming(b: Backend) -> None:
 
     say()
     say("4b. 单个工具调用的流：模型一边\"写\"参数，参数一边一片一片地到达")
-    chunks = await stream_tool_calls(b, VPN_REQUEST, [TICKET_TOOL])
+    chunks = await stream_tool_calls(oneBackend, VPN_REQUEST, [CREATE_TICKET_TOOL])
     if not chunks:
         return
     first_fragment = next(
@@ -432,7 +439,7 @@ async def section_4_streaming(b: Backend) -> None:
 
     say()
     say("4c. 并行工具调用的流：两个调用靠 index 区分")
-    chunks = await stream_tool_calls(b, VPN_REQUEST + "顺便查一下杭州天气。", [TICKET_TOOL, WEATHER_TOOL])
+    chunks = await stream_tool_calls(oneBackend, VPN_REQUEST + "顺便查一下杭州天气。", [CREATE_TICKET_TOOL, WEATHER_TOOL])
     if chunks:
         show_merged(chunks)
     note("id 和 name 只在每个调用的第一片出现；多个调用靠 index 区分。分几片、怎么切，由服务端决定，")
