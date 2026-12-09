@@ -399,9 +399,9 @@ async def section_4_streaming(oneBackend: Backend) -> None:
     start = time.perf_counter()
     ttft, n_chunks, usage = None, 0, None
     print("    ", end="")
-    """1. API 层的 chunk：服务端把一次回答分成多条各自完整的消息发送。SDK 解析好一条，才让 async for 产出一个 ChatCompletionChunk 对象。SDK 的流解析代码
-所以，每个 chunk 是一个结构完整的对象，但它承载的回答内容仍可能只是一小段。
-例如第一个对象的 delta.content 是 "杭"，下一个是 "州"；你仍要把这些内容拼起来，才能得到完整回答。
+    """API 层的 chunk：服务端把一次回答分成多条各自完整的消息发送。SDK 解析好一条，才让 async for 
+    产出一个 ChatCompletionChunk 对象。SDK 的流解析代码所以，每个 chunk 是一个结构完整的对象，
+    但它承载的回答内容仍可能只是一小段。例如第一个对象的 delta.content 是 "杭"，下一个是 "州"；你仍要把这些内容拼起来，才能得到完整回答。
 工具调用的 arguments 也是同理。"""
     async for chunk in await open_stream(oneBackend, messages=[{"role": "user", "content": "用三句话介绍杭州，每句不超过 25 个字。"}]):
         n_chunks += 1
@@ -419,13 +419,13 @@ async def section_4_streaming(oneBackend: Backend) -> None:
         say(f"   流的最后一个 chunk 带了 usage：输入 {usage.prompt_tokens}，输出 {usage.completion_tokens}")
     else:
         say("   这个网关没有在流里返回 usage（部分兼容网关不支持 include_usage）。流式时成本统计要另想办法。")
-
+###########################################################################
     say()
     say("4b. 单个工具调用的流：模型一边\"写\"参数，参数一边一片一片地到达")
     chunks = await stream_tool_calls(oneBackend, VPN_REQUEST, [CREATE_TICKET_TOOL])
     if not chunks:
         return
-    first_fragment = next(
+    first_fragment = next( #是在 chunks 里找第一个非空的工具调用参数片段
         (tc["function"]["arguments"] for c in chunks if c.get("choices")
          for tc in (c["choices"][0]["delta"].get("tool_calls") or []) if (tc.get("function") or {}).get("arguments")),
         "",
@@ -454,10 +454,18 @@ async def stream_tool_calls(b: Backend, user_text: str, tools: list[dict]) -> li
     start = time.perf_counter()
     chunks: list[dict] = []
     shown: dict[int, int] = {}
+    """两个工具调用的 index 分别是 0 和 1，分片按 0、1、0、0 的顺序到达：
+        当前 tc.index	执行后 shown
+        0	{0: 1}
+        1	{0: 1, 1: 1}
+        0	{0: 2, 1: 1}
+        0	{0: 3, 1: 1}
+    其中 shown.get(tc.index, 0) 的意思是：有这个键就取已有次数；没有就从 0 开始。
+    """
     async for chunk in await open_stream(b, messages=[{"role": "user", "content": user_text}], tools=tools):
         chunks.append(chunk.model_dump())
         for tc in (chunk.choices[0].delta.tool_calls or []) if chunk.choices else []:
-            shown[tc.index] = shown.get(tc.index, 0) + 1
+            shown[tc.index] = shown.get(tc.index, 0) + 1 #按 tc.index 分别统计已经收到多少片工具调用内容。
             if shown[tc.index] <= 5:  # 每个调用只打印前 5 片，否则会刷屏
                 head = f"id={tc.id[:14]}… name={tc.function.name}" if tc.id else "（无 id、无 name）"
                 frag = tc.function.arguments or ""
